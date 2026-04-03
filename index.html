@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="pt-pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Minecraft Mobile 0.0.11a</title>
+    <style>
+        body { 
+            margin: 0; overflow: hidden; background-color: #87CEEB; 
+            font-family: 'Courier New', Courier, monospace; touch-action: none; 
+        }
+        canvas { display: block; }
+
+        #ui {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+        }
+
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 20px; height: 2px; background: rgba(255,255,255,0.8);
+            transform: translate(-50%, -50%);
+        }
+        #crosshair::after {
+            content: ''; position: absolute; top: 50%; left: 50%;
+            width: 2px; height: 20px; background: rgba(255,255,255,0.8);
+            transform: translate(-50%, -50%);
+        }
+
+        /* Joystick Lateral Esquerdo */
+        #joy-container {
+            position: absolute; bottom: 50px; left: 50px;
+            width: 120px; height: 120px; background: rgba(0,0,0,0.2);
+            border-radius: 50%; border: 2px solid rgba(255,255,255,0.5); pointer-events: auto;
+        }
+        #joy-knob {
+            position: absolute; top: 50%; left: 50%;
+            width: 50px; height: 50px; background: white;
+            border-radius: 50%; transform: translate(-50%, -50%);
+        }
+
+        /* Botões de Ação Direita */
+        .action-zone {
+            position: absolute; bottom: 40px; right: 30px;
+            display: flex; flex-direction: column; gap: 15px; pointer-events: auto;
+        }
+        .btn {
+            width: 70px; height: 70px; background: rgba(0,0,0,0.5);
+            color: white; border: 2px solid white; border-radius: 12px;
+            display: flex; align-items: center; justify-content: center;
+            font-weight: bold; font-size: 12px; text-align: center;
+        }
+        .btn:active { background: rgba(255,255,255,0.3); }
+
+        /* Inventário Topo */
+        #hotbar {
+            position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 10px; pointer-events: auto;
+        }
+        .slot {
+            width: 50px; height: 50px; background: rgba(0,0,0,0.6);
+            border: 3px solid #444; display: flex; align-items: center; justify-content: center;
+            font-size: 24px;
+        }
+        .slot.active { border-color: #fff; background: rgba(255,255,255,0.2); }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div id="crosshair"></div>
+        
+        <div id="hotbar">
+            <div id="s0" class="slot active" onclick="setBlock(0)">🌿</div>
+            <div id="s1" class="slot" onclick="setBlock(1)">🪨</div>
+        </div>
+
+        <div id="joy-container">
+            <div id="joy-knob"></div>
+        </div>
+
+        <div class="action-zone">
+            <div class="btn" id="btn-jump">PULAR</div>
+            <div class="btn" id="btn-place">COLOCAR</div>
+            <div class="btn" id="btn-break">RETIRAR</div>
+        </div>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- INICIALIZAÇÃO ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: false });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // --- TEXTURAS ESTILO CLASSIC ---
+        const loader = new THREE.TextureLoader();
+        const grassTex = loader.load('https://threejs.org/examples/textures/minecraft/grass.png');
+        const stoneTex = loader.load('https://threejs.org/examples/textures/minecraft/dirt.png');
+        grassTex.magFilter = stoneTex.magFilter = THREE.NearestFilter;
+
+        const mats = [
+            new THREE.MeshLambertMaterial({ map: grassTex }),
+            new THREE.MeshLambertMaterial({ map: stoneTex })
+        ];
+
+        // --- MUNDO ---
+        const blocks = [];
+        const geo = new THREE.BoxGeometry(1, 1, 1);
+
+        function addBlock(x, y, z, type) {
+            const b = new THREE.Mesh(geo, mats[type]);
+            b.position.set(Math.floor(x), Math.floor(y), Math.floor(z));
+            scene.add(b);
+            blocks.push(b);
+            return b;
+        }
+
+        // Gerar plataforma inicial
+        for(let x = -8; x <= 8; x++) {
+            for(let z = -8; z <= 8; z++) {
+                addBlock(x, 0, z, 0);
+                addBlock(x, -1, z, 1);
+            }
+        }
+
+        const ambient = new THREE.AmbientLight(0xffffff, 1.2);
+        scene.add(ambient);
+        const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+        sun.position.set(10, 20, 10);
+        scene.add(sun);
+
+        // --- JOGADOR ---
+        const player = {
+            pos: new THREE.Vector3(0, 3, 5),
+            vel: new THREE.Vector3(0, 0, 0),
+            onGround: false,
+            height: 1.7
+        };
+        camera.position.copy(player.pos);
+        camera.rotation.order = 'YXZ';
+
+        // --- CONTROLOS DE CÂMARA (TOQUE DIREITO) ---
+        let lastTouchX = 0;
+        let lastTouchY = 0;
+        let yaw = 0;
+        let pitch = 0;
+
+        document.addEventListener('touchstart', (e) => {
+            const t = e.touches[e.touches.length - 1];
+            if (t.clientX > window.innerWidth / 2) {
+                lastTouchX = t.clientX;
+                lastTouchY = t.clientY;
+            }
+        }, { passive: false });
+
+        document.addEventListener('touchmove', (e) => {
+            // Procurar o toque que está no lado direito
+            const t = Array.from(e.touches).find(touch => touch.clientX > window.innerWidth / 2);
+            if (t && !e.target.closest('.btn') && !e.target.closest('.slot')) {
+                const deltaX = t.clientX - lastTouchX;
+                const deltaY = t.clientY - lastTouchY;
+
+                yaw -= deltaX * 0.005;
+                pitch -= deltaY * 0.005;
+                pitch = Math.max(-Math.PI/2 + 0.1, Math.min(Math.PI/2 - 0.1, pitch));
+
+                camera.rotation.y = yaw;
+                camera.rotation.x = pitch;
+
+                lastTouchX = t.clientX;
+                lastTouchY = t.clientY;
+            }
+        }, { passive: false });
+
+        // --- JOYSTICK (MOVIMENTO) ---
+        let moveDir = { x: 0, z: 0 };
+        const knob = document.getElementById('joy-knob');
+        const joy = document.getElementById('joy-container');
+
+        joy.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const t = e.touches[0];
+            const rect = joy.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            let dx = t.clientX - cx;
+            let dy = t.clientY - cy;
+            const dist = Math.min(Math.sqrt(dx*dx + dy*dy), 50);
+            const angle = Math.atan2(dy, dx);
+            
+            const lx = Math.cos(angle) * dist;
+            const ly = Math.sin(angle) * dist;
+            knob.style.transform = `translate(calc(-50% + ${lx}px), calc(-50% + ${ly}px))`;
+            
+            moveDir.x = lx / 50;
+            moveDir.z = ly / 50;
+        });
+
+        joy.addEventListener('touchend', () => {
+            knob.style.transform = 'translate(-50%, -50%)';
+            moveDir = { x: 0, z: 0 };
+        });
+
+        // --- INTERAÇÃO COM BLOCOS ---
+        let selectedType = 0;
+        window.setBlock = (type) => {
+            selectedType = type;
+            document.querySelectorAll('.slot').forEach((s, i) => s.classList.toggle('active', i === type));
+        };
+
+        const raycaster = new THREE.Raycaster();
+        function interact(place) {
+            raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+            const hits = raycaster.intersectObjects(blocks);
+            if (hits.length > 0) {
+                const hit = hits[0];
+                if (place) {
+                    const p = hit.object.position.clone().add(hit.face.normal);
+                    addBlock(p.x, p.y, p.z, selectedType);
+                } else {
+                    scene.remove(hit.object);
+                    blocks.splice(blocks.indexOf(hit.object), 1);
+                }
+            }
+        }
+
+        document.getElementById('btn-place').addEventListener('touchstart', (e) => { e.preventDefault(); interact(true); });
+        document.getElementById('btn-break').addEventListener('touchstart', (e) => { e.preventDefault(); interact(false); });
+        document.getElementById('btn-jump').addEventListener('touchstart', (e) => { 
+            e.preventDefault();
+            if (player.onGround) player.vel.y = 0.15; 
+        });
+
+        // --- CICLO DE FÍSICA ---
+        function update() {
+            // Gravidade
+            player.vel.y -= 0.008;
+            player.pos.y += player.vel.y;
+
+            // Movimento Lateral
+            const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+            forward.y = 0; right.y = 0; forward.normalize(); right.normalize();
+
+            player.pos.addScaledVector(forward, -moveDir.z * 0.1);
+            player.pos.addScaledVector(right, moveDir.x * 0.1);
+
+            // Colisão de Chão Simplificada
+            let floorY = -100;
+            for (let b of blocks) {
+                if (Math.abs(player.pos.x - b.position.x) < 0.6 && Math.abs(player.pos.z - b.position.z) < 0.6) {
+                    const top = b.position.y + 0.5 + player.height;
+                    if (player.pos.y >= top - 0.5) {
+                        floorY = Math.max(floorY, top);
+                    }
+                }
+            }
+
+            if (player.pos.y <= floorY) {
+                player.pos.y = floorY;
+                player.vel.y = 0;
+                player.onGround = true;
+            } else {
+                player.onGround = false;
+            }
+
+            // Se cair no vazio, volta ao centro
+            if (player.pos.y < -20) player.pos.set(0, 10, 0);
+
+            camera.position.copy(player.pos);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
